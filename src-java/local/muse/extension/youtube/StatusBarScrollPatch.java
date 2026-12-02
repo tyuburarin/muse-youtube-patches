@@ -1,9 +1,9 @@
 package local.muse.extension.youtube;
 
 import android.os.Build;
+import android.os.SystemClock;
 import android.util.Log;
 import android.view.View;
-import android.view.ViewConfiguration;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 
@@ -32,14 +32,29 @@ public final class StatusBarScrollPatch {
     private static int scrollDistance;
 
     /**
-     * Distance in pixels a touch can move before it scrolls, or -1 if not yet read.
-     */
-    private static int touchSlop = -1;
-
-    /**
      * If the status bar is hidden by scrolling, accessed only on the main thread.
      */
     private static boolean hidden;
+
+    /**
+     * Time of the last status-bar toggle, in uptime milliseconds.
+     * Scroll events arriving within the cooldown after a toggle are ignored:
+     * hiding/showing the bars changes the viewport height, which can emit
+     * compensating scroll events in the opposite direction, and without this
+     * the patch would toggle straight back — the list bounce in the video.
+     */
+    private static long lastToggleMs = 0;
+    private static final long TOGGLE_COOLDOWN_MS = 300;
+
+    /**
+     * Continuous scroll needed before a toggle, in dp. Asymmetric on purpose:
+     * hiding needs a deliberate downward scroll, showing needs less upward
+     * scroll, and the gap between the two is the dead zone. The previous
+     * threshold was a single touch slop (~8dp) shared by both directions,
+     * so the layout shift from one toggle could trigger the next.
+     */
+    private static final int HIDE_THRESHOLD_DP = 48;
+    private static final int SHOW_THRESHOLD_DP = 24;
 
     /**
      * The views the app draws behind the status bar, recorded whenever the
@@ -62,16 +77,22 @@ public final class StatusBarScrollPatch {
         if (dy == 0) {
             return;
         }
+        // Ignore scroll events right after a toggle: they are usually the
+        // layout settling after the viewport height changed, not the user
+        // scrolling the other way.
+        if (SystemClock.uptimeMillis() - lastToggleMs < TOGGLE_COOLDOWN_MS) {
+            return;
+        }
 
         try {
             if ((dy > 0) != (scrollDistance > 0)) {
                 scrollDistance = 0;
             }
             scrollDistance += dy;
-            if (touchSlop < 0) {
-                touchSlop = ViewConfiguration.get(list.getContext()).getScaledTouchSlop();
-            }
-            if (Math.abs(scrollDistance) < touchSlop) {
+            final float density = list.getResources().getDisplayMetrics().density;
+            final int thresholdPx = Math.round(
+                    (scrollDistance > 0 ? HIDE_THRESHOLD_DP : SHOW_THRESHOLD_DP) * density);
+            if (Math.abs(scrollDistance) < thresholdPx) {
                 return;
             }
 
@@ -205,6 +226,7 @@ public final class StatusBarScrollPatch {
 
     private static void setStatusBarHidden(View view, boolean hide) {
         hidden = hide;
+        lastToggleMs = SystemClock.uptimeMillis();
         setStatusBarBackgroundsVisible(!hide);
         View root = view.getRootView();
         if (root == null) {
